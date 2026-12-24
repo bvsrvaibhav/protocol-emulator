@@ -7,11 +7,11 @@ project:
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
   clock_hz:     10000000       # Clock frequency in Hz (or 0 if not applicable)
 
-  # How many tiles your design occupies? A single tile is about 167x108 uM.
-  tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2 or 8x2
+  # How many tiles your design occupies? A single tile is about 202x155 uM.
+  tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
 
   # Your top module name must start with "tt_um_". Make it unique by including your github username:
-  top_module:  "tt_um_example"
+  top_module:  "tt_um_bvsrvaibhav_protocol_emulator"
 
   # List your project's source files here.
   # Source files must be in ./src and you must list each source file separately, one per line.
@@ -22,9 +22,9 @@ project:
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
-  # Inputs (protocol input pins, general purpose -- program-defined use)
-  ui[0]: "pio_in0"
-  ui[1]: "pio_in1"
+  # Inputs (ui[0:1] load a program; ui[2:7] are general protocol inputs)
+  ui[0]: "load"
+  ui[1]: "load_data"
   ui[2]: "pio_in2"
   ui[3]: "pio_in3"
   ui[4]: "pio_in4"
@@ -42,12 +42,11 @@ pinout:
   uo[6]: "pio_out6"
   uo[7]: "pio_out7"
 
-  # Bidirectional pins: uio[0:2] load a program while cs_n is low;
-  # uio[0:7] are open-drain capable general I/O once a program is running
-  # (used for I2C SDA/SCL in the demo program, e.g. sda=uio[3] scl=uio[4])
-  uio[0]: "load_sck"
-  uio[1]: "load_mosi"
-  uio[2]: "load_cs_n"
+  # Bidirectional pins (open-drain capable general I/O, program-defined use;
+  # example programs use uio[0]=SCL/SCLK, uio[1]=SDA/MOSI, uio[3]=MISO, uio[4]=CS)
+  uio[0]: "pio_io0"
+  uio[1]: "pio_io1"
+  uio[2]: "pio_io2"
   uio[3]: "pio_io3"
   uio[4]: "pio_io4"
   uio[5]: "pio_io5"

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Assembler for the tt_um_example pin core. ins(op, imm, lvl, pin) -> 16-bit word."""
+"""Assembler for the tt_um_bvsrvaibhav_protocol_emulator pin core. ins(op, imm, lvl, pin) -> 16-bit word."""
 
 NOP, SET, WAIT, JMP, PUTBIT, LOADX, DJNZ, LOADO = 0, 1, 2, 3, 4, 5, 6, 7
 WAITP, GETBIT, JPIN, SETB, OUTO = 8, 9, 10, 11, 12
