@@ -115,9 +115,11 @@ async def test_differential_random_programs(dut):
 
         if not GATE_LEVEL:
             for _ in range(10):
-                await ClockCycles(dut.clk, 1)
+                await RisingEdge(dut.clk)
+                await Timer(1, unit="ns")
                 if (int(dut.user_project.ui_s.value) & 1) == 0:
                     break
+            assert int(dut.user_project.gen_sm[0].u_sm.pc.value) == 0, "SM0 ran before alignment"
 
         for step in range(STEPS_PER_RUN):
             ui = rng.randint(0, 255) & ~1  # keep cfg_en=0 during run
