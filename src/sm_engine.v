@@ -23,9 +23,10 @@ module sm_engine #(
     input  wire                   sm_rst_pulse,
     input  wire                   sm_step_pulse,
 
-    // Shared instruction memory read port
+    // Shared instruction memory read port (via 1-entry registered IR cache in top)
     output wire [IMEM_ADDR_W-1:0] imem_addr,
     input  wire [15:0]            imem_rdata,
+    input  wire                   ir_ready,
 
     // Host CSR interface
     input  wire                   csr_we,
@@ -200,7 +201,8 @@ module sm_engine #(
   // Fractional clock divider (period = clkdiv / 16, clamped >= 1.0)
   wire [15:0] clkdiv_eff = (clkdiv < 16'h0010) ? 16'h0010 : clkdiv;
   wire        div_fire   = (clkdiv_eff == 16'h0010) || (div_acc < 16'h0010);
-  wire        exec_tick  = sm_step_pulse || (sm_en && div_fire);
+  wire        need_fetch = (delay_cnt == 5'd0) && !ir_ready;
+  wire        exec_tick  = (sm_step_pulse || (sm_en && div_fire)) && !need_fetch;
 
   // Instruction decode
   wire [2:0]  op       = imem_rdata[15:13];
@@ -725,8 +727,8 @@ module sm_engine #(
       tx_mem0   <= 8'h00; tx_mem1 <= 8'h00; tx_mem2 <= 8'h00; tx_mem3 <= 8'h00;
       rx_mem0   <= 8'h00; rx_mem1 <= 8'h00; rx_mem2 <= 8'h00; rx_mem3 <= 8'h00;
     end else begin
-      // Fractional divider accumulator
-      if (sm_en && !sm_step_pulse) begin
+      // Fractional divider accumulator (freeze if stalled waiting for IMEM fetch)
+      if (sm_en && !sm_step_pulse && !(div_fire && need_fetch)) begin
         if (clkdiv_eff == 16'h0010) begin
           div_acc <= 16'h0000;
         end else if (div_acc < 16'h0010) begin
@@ -736,26 +738,26 @@ module sm_engine #(
         end
       end
 
-      // Execution step
-      if (exec_tick) begin
-        if (delay_cnt != 5'd0) begin
+      // Execution step (delay_cnt counts down even during background IR prefetch)
+      if (delay_cnt != 5'd0) begin
+        if (sm_step_pulse || (sm_en && div_fire)) begin
           delay_cnt <= delay_cnt - 5'd1;
           stalled_r <= 1'b0;
-        end else begin
-          pc        <= next_pc;
-          ret_pc    <= next_ret_pc;
-          osr       <= next_osr;
-          isr       <= next_isr;
-          x         <= next_x;
-          y         <= next_y;
-          osr_cnt   <= next_osr_cnt;
-          isr_cnt   <= next_isr_cnt;
-          out_val   <= next_out_val;
-          out_oe    <= next_out_oe;
-          modectrl  <= next_modectrl;
-          stalled_r <= will_stall;
-          if (!will_stall) delay_cnt <= instr_delay;
         end
+      end else if (exec_tick) begin
+        pc        <= next_pc;
+        ret_pc    <= next_ret_pc;
+        osr       <= next_osr;
+        isr       <= next_isr;
+        x         <= next_x;
+        y         <= next_y;
+        osr_cnt   <= next_osr_cnt;
+        isr_cnt   <= next_isr_cnt;
+        out_val   <= next_out_val;
+        out_oe    <= next_out_oe;
+        modectrl  <= next_modectrl;
+        stalled_r <= will_stall;
+        if (!will_stall) delay_cnt <= instr_delay;
       end
 
       // TX FIFO push (host) & pop (SM)

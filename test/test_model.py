@@ -222,7 +222,7 @@ def test_concurrent_uart_and_i2c():
 def test_ws2812_pulse_widths():
     m = ProtocolEmulatorModel()
     cfg = ws2812_config(out_pin=3, clk_hz=48_000_000, pg_base=96)
-    cfg["clkdiv"] = 0x0010  # 1 tick/clk for easy pulse-width counting
+    cfg["clkdiv"] = 0x0060  # real 8 MHz SM tick (6 clk/tick) hides 1-clk IR fetch completely!
     apply_sm(m, 0, cfg)
     m.sm[0].tx_fifo.append(0b10110000)
     m.sm_en = 1
@@ -230,7 +230,7 @@ def test_ws2812_pulse_widths():
     pulses = []
     high_len = 0
     prev = 0
-    for _ in range(200):
+    for _ in range(1000):
         uo, _, _ = m.tick()
         cur = (uo >> 3) & 1
         if cur == 1:
@@ -242,11 +242,11 @@ def test_ws2812_pulse_widths():
         if len(pulses) == 8:
             break
     assert len(pulses) == 8
-    # '1' pulses are 7 ticks, '0' pulses are 3 ticks
+    # '1' pulses are 7*6=42 cycles (0.875 us), '0' pulses are 3*6=18 cycles (0.375 us)
     decoded = 0
     for h in pulses:
-        assert h in (3, 7), f"unexpected pulse width {h}"
-        decoded = (decoded << 1) | (1 if h == 7 else 0)
+        assert h in (18, 42), f"unexpected pulse width {h}"
+        decoded = (decoded << 1) | (1 if h == 42 else 0)
     assert decoded == 0b10110000
 
 
@@ -272,7 +272,7 @@ def test_usb_ls_crc_and_nrzi_bitstuff_tx():
     m.sm_en = 1
 
     # Capture differential transitions until SE0 observed after data
-    for _ in range(400):
+    for _ in range(800):
         uo, _, _ = m.tick()
         if (uo & 0b11) == 0b00 and m.sm[0].pc >= 15:
             break
@@ -350,36 +350,34 @@ def test_eth_10base_t_manchester_and_crc32():
         m.sm[0].tx_fifo.append(b)
     m.sm_en = 0b0011
 
-    # Capture half-bits from TX (each half-bit lasts 2 cycles in ETH_TX_SRC)
-    # Feed exact Manchester waveform into RX at its AUX RX_SAMPLE cadence
+    # Capture half-bits from TX (record right when SM0 executes AUX DRIVE)
     tx_halfbits = []
-    for _ in range(len(payload) * 8 * 8 + 40):
+    prev_pc = m.sm[0].pc
+    for _ in range(len(payload) * 8 * 16 + 100):
         uo, _, _ = m.tick(ui_in=0)
-        # Record whenever SM0 commits AUX DRIVE (pc just moved from drive+1)
-        if m.sm[0].pc in (tx["pg_base"] + 6, tx["pg_base"] + 8):
+        cur_pc = m.sm[0].pc
+        if cur_pc != prev_pc and prev_pc in (tx["pg_base"] + 5, tx["pg_base"] + 7):
             tx_halfbits.append(uo & 1)
+        prev_pc = cur_pc
         if m.irq & 2:
             break
 
     assert m.aux[0].crc_final == expected_crc, f"TX CRC32 0x{m.aux[0].crc_final:08x} != 0x{expected_crc:08x}"
     assert len(tx_halfbits) == len(payload) * 16
 
-    # Feed captured Manchester half-bits into a clean RX model (wait for exact RX_SAMPLE PC)
+    # Feed captured Manchester half-bits into a clean RX model (wait for exact RX_SAMPLE commit)
     m2 = ProtocolEmulatorModel()
     apply_sm(m2, 1, rx)
     m2.sm[1].write_csr(SM_Y, len(payload) - 1)
     m2.sm_en = 0b0010
     hb_idx = 0
     got_eth = []
-    # Prime first half-bit before enabling SM1 RX_SAMPLE loop
-    first_ui = tx_halfbits[0] << 2
-    m2.tick(ui_in=first_ui)
-    for _ in range(len(tx_halfbits) * 10 + 100):
-        # Update wire input cleanly ahead of each RX_SAMPLE execution
+    m2.tick(ui_in=(tx_halfbits[0] << 2))
+    for _ in range(len(tx_halfbits) * 20 + 200):
         cur_pc = m2.sm[1].pc
-        if cur_pc in (rx["pg_base"] + 3, rx["pg_base"] + 4) and hb_idx < len(tx_halfbits):
+        ir_ok = m2.ir_valid[1] and (m2.ir_pc[1] == cur_pc)
+        if ir_ok and cur_pc in (rx["pg_base"] + 3, rx["pg_base"] + 4) and hb_idx < len(tx_halfbits):
             ui = tx_halfbits[hb_idx] << 2
-            # Hold 2-flop sync settled by updating ui_in while paused, then step 1 instruction
             m2.sm_en = 0
             m2.tick(ui_in=ui)
             m2.tick(ui_in=ui)

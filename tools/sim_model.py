@@ -487,6 +487,7 @@ class SMEngine:
         instr: int,
         sm_en: bool,
         sm_step: bool,
+        ir_ready: bool,
         in_bus: int,
         irq_in: int,
         aux: AuxUnit | None,
@@ -501,9 +502,10 @@ class SMEngine:
 
         clkdiv_eff = 0x0010 if self.clkdiv < 0x0010 else self.clkdiv
         div_fire = (clkdiv_eff == 0x0010) or (self.div_acc < 0x0010)
-        exec_tick = sm_step or (sm_en and div_fire)
+        need_fetch = (self.delay_cnt == 0) and (not ir_ready)
+        exec_tick = (sm_step or (sm_en and div_fire)) and (not need_fetch)
 
-        if sm_en and not sm_step:
+        if sm_en and not sm_step and not (div_fire and need_fetch):
             if clkdiv_eff == 0x0010:
                 self.div_acc = 0
             elif self.div_acc < 0x0010:
@@ -511,11 +513,12 @@ class SMEngine:
             else:
                 self.div_acc = (self.div_acc - 0x0010) & 0xFFFF
 
-        if not exec_tick:
-            return out
         if self.delay_cnt != 0:
-            self.delay_cnt -= 1
-            self.stalled = 0
+            if sm_step or (sm_en and div_fire):
+                self.delay_cnt -= 1
+                self.stalled = 0
+            return out
+        if not exec_tick:
             return out
 
         op = (instr >> 13) & 7
@@ -922,6 +925,10 @@ class ProtocolEmulatorModel:
     def __init__(self, imem_depth: int = IMEM_DEPTH):
         self.imem_depth = imem_depth
         self.imem = [0] * imem_depth
+        self.ir = [0] * 4
+        self.ir_pc = [0] * 4
+        self.ir_valid = [False] * 4
+        self.imem_rr = 0
         self.sm = [SMEngine() for _ in range(4)]
         self.aux = [AuxUnit() for _ in range(2)]
         self.sm_en = 0
@@ -944,6 +951,10 @@ class ProtocolEmulatorModel:
         self.pin_owner_hi = 0
         self.ui_q = self.ui_s = 0
         self.uio_q = self.uio_s = 0
+        self.ir = [0] * 4
+        self.ir_pc = [0] * 4
+        self.ir_valid = [False] * 4
+        self.imem_rr = 0
 
     @property
     def in_bus(self) -> int:
@@ -968,10 +979,27 @@ class ProtocolEmulatorModel:
     def load_words(self, words: List[int], base: int = 0) -> None:
         for i, w in enumerate(words):
             self.imem[(base + i) % self.imem_depth] = w & 0xFFFF
+        self.ir_valid = [False] * 4
 
     def tick(self, ui_in: int = 0, uio_in: int = 0, step_mask: int = 0) -> tuple[int, int, int]:
         in_bus = self.in_bus
         cfg_en = self.ui_s & 1
+
+        # Single-port IMEM round-robin fetch arbitration (matches src/project.v)
+        sm_ir_ready = [
+            self.ir_valid[i] and (self.ir_pc[i] == self.sm[i].pc)
+            for i in range(4)
+        ]
+        sm_need_ir = [
+            bool((((self.sm_en | step_mask) >> i) & 1) and not sm_ir_ready[i])
+            for i in range(4)
+        ]
+        grant_sm = None
+        for k in range(4):
+            cand = (self.imem_rr + k) & 3
+            if sm_need_ir[cand]:
+                grant_sm = cand
+                break
 
         # Determine AUX ownership (priority SM0 > SM1 > SM2 > SM3)
         aux_owner = [None, None]
@@ -980,21 +1008,30 @@ class ProtocolEmulatorModel:
             if asel in (1, 2) and aux_owner[asel - 1] is None:
                 aux_owner[asel - 1] = s_idx
 
-        # Evaluate SMs against current in_bus, irq, aux
+        # Evaluate SMs against current in_bus, irq, aux, and registered IR
         sm_outs = []
         for s_idx in range(4):
             s = self.sm[s_idx]
             asel = s.aux_sel
             a_ref = self.aux[asel - 1] if asel in (1, 2) else None
             o = s.eval_and_commit(
-                instr=self.imem[s.pc],
+                instr=self.ir[s_idx],
                 sm_en=bool(((self.sm_en >> s_idx) & 1) and not cfg_en),
                 sm_step=bool((step_mask >> s_idx) & 1),
+                ir_ready=sm_ir_ready[s_idx],
                 in_bus=in_bus,
                 irq_in=self.irq,
                 aux=a_ref,
             )
             sm_outs.append(o)
+
+        # Commit single-port IMEM fetch into winning SM's 1-entry IR cache
+        if not cfg_en and grant_sm is not None:
+            fetch_addr = self.sm[grant_sm].pc
+            self.ir[grant_sm] = self.imem[fetch_addr]
+            self.ir_pc[grant_sm] = fetch_addr
+            self.ir_valid[grant_sm] = True
+            self.imem_rr = (grant_sm + 1) & 3
 
         # Step AUX units using winning SM commands
         for a_idx in range(2):

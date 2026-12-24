@@ -54,8 +54,13 @@ module tt_um_bvsrvaibhav_protocol_emulator #(
   wire        cfg_mosi = ui_s[2];
   wire        cfg_miso;
 
-  // Shared instruction memory (128 x 16-bit baseline)
-  reg [15:0] imem [0:IMEM_DEPTH-1];
+  // Shared instruction memory (128 x 16-bit) with a SINGLE shared read port
+  // (SRAM-macro ready; cuts 5x 128:1 muxes down to 1x 128:1 mux)
+  reg [15:0]            imem [0:IMEM_DEPTH-1];
+  reg [15:0]            ir       [0:3];
+  reg [IMEM_ADDR_W-1:0] ir_pc    [0:3];
+  reg [3:0]             ir_valid;
+  reg [1:0]             imem_rr;
 
   // Global control CSRs
   reg [3:0]  sm_en_r;
@@ -180,6 +185,46 @@ module tt_um_bvsrvaibhav_protocol_emulator #(
     end
   endgenerate
 
+  // Single shared IMEM read arbiter (round-robin across SMs needing fetch)
+  wire [3:0] sm_ir_ready = {
+      ir_valid[3] && (ir_pc[3] == sm_imem_addr[3]),
+      ir_valid[2] && (ir_pc[2] == sm_imem_addr[2]),
+      ir_valid[1] && (ir_pc[1] == sm_imem_addr[1]),
+      ir_valid[0] && (ir_pc[0] == sm_imem_addr[0])
+  };
+  wire [3:0] sm_need_ir = (sm_en_r | sm_step_pulse) & ~sm_ir_ready;
+
+  reg [1:0] imem_grant_sm;
+  reg       imem_grant_en;
+  wire [1:0] rr0 = imem_rr;
+  wire [1:0] rr1 = imem_rr + 2'd1;
+  wire [1:0] rr2 = imem_rr + 2'd2;
+  wire [1:0] rr3 = imem_rr + 2'd3;
+  always @(*) begin
+    if      (sm_need_ir[rr0]) begin imem_grant_sm = rr0; imem_grant_en = 1'b1; end
+    else if (sm_need_ir[rr1]) begin imem_grant_sm = rr1; imem_grant_en = 1'b1; end
+    else if (sm_need_ir[rr2]) begin imem_grant_sm = rr2; imem_grant_en = 1'b1; end
+    else if (sm_need_ir[rr3]) begin imem_grant_sm = rr3; imem_grant_en = 1'b1; end
+    else                      begin imem_grant_sm = rr0; imem_grant_en = 1'b0; end
+  end
+
+  wire [IMEM_ADDR_W-1:0] imem_a0 = sm_imem_addr[0];
+  wire [IMEM_ADDR_W-1:0] imem_a1 = sm_imem_addr[1];
+  wire [IMEM_ADDR_W-1:0] imem_a2 = sm_imem_addr[2];
+  wire [IMEM_ADDR_W-1:0] imem_a3 = sm_imem_addr[3];
+  reg  [IMEM_ADDR_W-1:0] imem_sm_raddr;
+  always @(*) begin
+    case (imem_grant_sm)
+      2'd0:    imem_sm_raddr = imem_a0;
+      2'd1:    imem_sm_raddr = imem_a1;
+      2'd2:    imem_sm_raddr = imem_a2;
+      default: imem_sm_raddr = imem_a3;
+    endcase
+  end
+
+  wire [IMEM_ADDR_W-1:0] imem_raddr = cfg_en ? req_addr[IMEM_ADDR_W-1:0] : imem_sm_raddr;
+  wire [15:0]            imem_rdata = imem[imem_raddr];
+
   // Instantiate 4 PIO-style protocol engines (pause execution while cfg_en=1 unless single-stepping)
   genvar s;
   generate
@@ -198,7 +243,8 @@ module tt_um_bvsrvaibhav_protocol_emulator #(
           .sm_rst_pulse     (sm_rst_pulse[s]),
           .sm_step_pulse    (sm_step_pulse[s]),
           .imem_addr        (sm_imem_addr[s]),
-          .imem_rdata       (imem[sm_imem_addr[s]]),
+          .imem_rdata       (ir[s]),
+          .ir_ready         (sm_ir_ready[s]),
           .csr_we           (req_wr_stb && (req_cmd == 8'h10) && (req_addr[7:6] == SM_ID)),
           .csr_addr         (req_addr[3:0]),
           .csr_wdata        (req_wdata),
@@ -285,10 +331,10 @@ module tt_um_bvsrvaibhav_protocol_emulator #(
   wire [15:0] sm_rr2 = sm_rx_rdata[2],  sm_rr3 = sm_rx_rdata[3];
   wire [15:0] ax_cr0 = aux_csr_rdata[0], ax_cr1 = aux_csr_rdata[1];
 
-  // Combinational read mux for config SPI
+  // Combinational read mux for config SPI (reuses the single IMEM read port!)
   always @(*) begin
     case (req_cmd)
-      8'h02: rsp_rdata = imem[req_addr[IMEM_ADDR_W-1:0]];
+      8'h02: rsp_rdata = imem_rdata;
       8'h11: begin
         case (req_addr[7:6])
           2'd0:    rsp_rdata = sm_cr0;
@@ -344,26 +390,40 @@ module tt_um_bvsrvaibhav_protocol_emulator #(
       irq_r         <= 8'h00;
       pin_owner_lo  <= 16'h0000;
       pin_owner_hi  <= 16'h0000;
+      ir_valid      <= 4'b0000;
+      imem_rr       <= 2'd0;
+      ir[0] <= 16'h0000; ir[1] <= 16'h0000; ir[2] <= 16'h0000; ir[3] <= 16'h0000;
+      ir_pc[0] <= {IMEM_ADDR_W{1'b0}}; ir_pc[1] <= {IMEM_ADDR_W{1'b0}};
+      ir_pc[2] <= {IMEM_ADDR_W{1'b0}}; ir_pc[3] <= {IMEM_ADDR_W{1'b0}};
     end else begin
       sm_rst_pulse  <= 4'b0000;
       sm_step_pulse <= 4'b0000;
       irq_r         <= (irq_r & ~(all_irq_clr | host_irq_clr)) | (all_irq_set | host_irq_set);
 
-      if (req_wr_stb) begin
-        if (req_cmd == 8'h01) begin
-          imem[req_addr[IMEM_ADDR_W-1:0]] <= req_wdata;
-        end else if (req_cmd == 8'h40) begin
-          case (req_addr[3:0])
-            4'h0: begin
-              sm_en_r       <= req_wdata[3:0];
-              sm_rst_pulse  <= req_wdata[7:4];
-              sm_step_pulse <= req_wdata[11:8];
-            end
-            4'h2: pin_owner_lo <= req_wdata;
-            4'h3: pin_owner_hi <= req_wdata;
-            default: ;
-          endcase
+      // Single-port IMEM fetch into winning SM's 1-entry IR cache (reset wins over fetch)
+      if (req_wr_stb && (req_cmd == 8'h01)) begin
+        imem[req_addr[IMEM_ADDR_W-1:0]] <= req_wdata;
+        ir_valid                        <= 4'b0000;
+      end else begin
+        if (!cfg_en && imem_grant_en && !sm_rst_pulse[imem_grant_sm]) begin
+          ir[imem_grant_sm]    <= imem_rdata;
+          ir_pc[imem_grant_sm] <= imem_sm_raddr;
+          imem_rr              <= imem_grant_sm + 2'd1;
         end
+        ir_valid <= (ir_valid | ((!cfg_en && imem_grant_en) ? (4'b0001 << imem_grant_sm) : 4'b0000)) & ~sm_rst_pulse;
+      end
+
+      if (req_wr_stb && (req_cmd == 8'h40)) begin
+        case (req_addr[3:0])
+          4'h0: begin
+            sm_en_r       <= req_wdata[3:0];
+            sm_rst_pulse  <= req_wdata[7:4];
+            sm_step_pulse <= req_wdata[11:8];
+          end
+          4'h2: pin_owner_lo <= req_wdata;
+          4'h3: pin_owner_hi <= req_wdata;
+          default: ;
+        endcase
       end
     end
   end

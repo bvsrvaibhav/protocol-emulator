@@ -9,8 +9,11 @@ instruction memory alongside two protocol-agnostic hardware assist units.
 ### Architecture
 
 - **4 independent state machines (`SM0..SM3`)** sharing a parameterized
-  `128 × 16-bit` instruction memory (`IMEM_DEPTH = 128`, expandable to `256`
-  based on CMOS5L post-synthesis area).
+  `128 × 16-bit` instruction memory (`IMEM_DEPTH = 128`) through a **single
+  round-robin read port and per-SM 1-entry registered `IR` cache** (`ir`,
+  `ir_pc`, `ir_valid`) — cuts 5× `128:1` muxes down to 1×, splits the fetch /
+  decode timing path, hides fetches behind `delay_cnt` and `clkdiv`, and is
+  directly ready for an IHP SRAM macro swap.
 - **Per-SM resources:** 7-bit `pc`, 1-deep call/return stack (`ret_pc`),
   hardware loop wrapping (`wrap_bot..wrap_top`), 12.4 fractional clock divider,
   16-bit `osr`/`isr`/`x`/`y`, `4 × 8-bit` TX and RX FIFOs (auto-aligned for

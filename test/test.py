@@ -224,7 +224,7 @@ async def test_i2c_addr_match_and_nack(dut):
 async def test_ws2812_pulse_widths(dut):
     host = await init(dut)
     cfg = ws2812_config(out_pin=3, pg_base=96)
-    cfg["clkdiv"] = 0x0010
+    cfg["clkdiv"] = 0x0060  # real 8 MHz SM tick (6 clk/tick) hides 1-clk IR fetch
     await apply_sm(host, 0, cfg)
     await host.push_tx(0, 0b10110000)
     await host.set_pin_owners(uo_owners={3: 0})
@@ -233,7 +233,7 @@ async def test_ws2812_pulse_widths(dut):
     pulses = []
     high_len = 0
     prev = 0
-    for _ in range(250):
+    for _ in range(1000):
         await ClockCycles(dut.clk, 1)
         cur = (_safe_int(dut.uo_out) >> 3) & 1
         if cur == 1:
@@ -247,8 +247,8 @@ async def test_ws2812_pulse_widths(dut):
     assert len(pulses) == 8, f"got {pulses}"
     decoded = 0
     for h in pulses:
-        assert h in (3, 7), f"unexpected WS2812 pulse width {h}"
-        decoded = (decoded << 1) | (1 if h == 7 else 0)
+        assert h in (18, 42), f"unexpected WS2812 pulse width {h}"
+        decoded = (decoded << 1) | (1 if h == 42 else 0)
     assert decoded == 0b10110000
 
 
@@ -365,11 +365,11 @@ async def test_eth_10base_t_manchester_tx_crc32(dut):
     for b in payload[:4]:
         await host.push_tx(0, b)
     await host.set_en(0b0001)
-    await ClockCycles(dut.clk, 350)
+    await ClockCycles(dut.clk, 600)
     # Stream remaining 2 bytes cleanly while running
     for b in payload[4:]:
         await host.push_tx(0, b)
-    await ClockCycles(dut.clk, 400)
+    await ClockCycles(dut.clk, 600)
 
     irq = await host.read_glb(GLB_IRQ)
     assert (irq & 2) != 0, "expected Ethernet TX done IRQ bit 1"
