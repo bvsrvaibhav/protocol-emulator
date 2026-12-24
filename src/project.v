@@ -36,7 +36,7 @@
 // Inputs are read through a 2-flop synchronizer. All instructions take 1 cycle
 // except WAIT (n+1) and a stalled WAITP/WAITPB.
 
-module tt_um_example (
+module tt_um_bvsrvaibhav_protocol_emulator (
     input  wire [7:0] ui_in,
     output wire [7:0] uo_out,
     input  wire [7:0] uio_in,
