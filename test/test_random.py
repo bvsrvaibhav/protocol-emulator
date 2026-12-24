@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 import cocotb
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles
+from cocotb.triggers import ClockCycles, FallingEdge, RisingEdge, Timer
 
 from tools.asm import (
     OP_IN, OP_IRQA, OP_JMP, OP_MOV, OP_OUT, OP_SET,
@@ -122,9 +122,11 @@ async def test_differential_random_programs(dut):
         for step in range(STEPS_PER_RUN):
             ui = rng.randint(0, 255) & ~1  # keep cfg_en=0 during run
             uio = rng.randint(0, 255)
+            await FallingEdge(dut.clk)
             dut.ui_in.value = ui
             dut.uio_in.value = uio
-            await ClockCycles(dut.clk, 1)
+            await RisingEdge(dut.clk)
+            await Timer(1, unit="ns")
 
             if not GATE_LEVEL:
                 m_uo, m_uio_out, m_uio_oe = model.tick(ui_in=ui, uio_in=uio)
@@ -134,12 +136,16 @@ async def test_differential_random_programs(dut):
                 d_pc = int(dut.user_project.gen_sm[0].u_sm.pc.value)
                 d_x = int(dut.user_project.gen_sm[0].u_sm.x.value)
                 d_y = int(dut.user_project.gen_sm[0].u_sm.y.value)
+                d_osr = int(dut.user_project.gen_sm[0].u_sm.osr.value)
+                d_isr = int(dut.user_project.gen_sm[0].u_sm.isr.value)
                 assert d_uo == m_uo, f"run {run} step {step}: uo {d_uo:#x} != {m_uo:#x}"
                 assert d_uio_out == m_uio_out, f"run {run} step {step}: uio_out {d_uio_out:#x} != {m_uio_out:#x}"
                 assert d_uio_oe == m_uio_oe, f"run {run} step {step}: uio_oe {d_uio_oe:#x} != {m_uio_oe:#x}"
                 assert d_pc == model.sm[0].pc, f"run {run} step {step}: pc {d_pc} != {model.sm[0].pc}"
                 assert d_x == model.sm[0].x, f"run {run} step {step}: x {d_x:#x} != {model.sm[0].x:#x}"
                 assert d_y == model.sm[0].y, f"run {run} step {step}: y {d_y:#x} != {model.sm[0].y:#x}"
+                assert d_osr == model.sm[0].osr, f"run {run} step {step}: osr {d_osr:#x} != {model.sm[0].osr:#x}"
+                assert d_isr == model.sm[0].isr, f"run {run} step {step}: isr {d_isr:#x} != {model.sm[0].isr:#x}"
                 assert int(dut.user_project.irq_r.value) == model.irq, (
                     f"run {run} step {step}: irq {int(dut.user_project.irq_r.value):#x} != {model.irq:#x}"
                 )
