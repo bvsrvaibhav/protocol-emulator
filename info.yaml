@@ -3,9 +3,9 @@ project:
   title:        "Protocol Emulator"      # Project title
   author:       "Sriram Vaibhav"      # Your name
   discord:      "vaibhav2648"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
-  description:  "Programmable protocol emulator core for UART, SPI and I2C."      # One line description of what your project does
+  description:  "4-engine programmable protocol emulator with CRC, line coder, DPLL (UART/SPI/I2C/USB/Eth)."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     10000000       # Clock frequency in Hz (or 0 if not applicable)
+  clock_hz:     48000000       # Clock frequency in Hz (48 MHz nominal; 40 MHz for exact 10BASE-T)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
   tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
@@ -18,21 +18,24 @@ project:
   # Don't forget to also update `PROJECT_SOURCES` in test/Makefile.
   source_files:
     - "project.v"
+    - "cfg_spi.v"
+    - "sm_engine.v"
+    - "aux_unit.v"
 
 # The pinout of your project. Leave unused pins blank. DO NOT delete or add any pins.
 # This section is for the datasheet/website. Use descriptive names (e.g., RX, TX, MOSI, SCL, SEG_A, etc.).
 pinout:
-  # Inputs (ui[0:1] load a program; ui[2:7] are general protocol inputs)
-  ui[0]: "load"
-  ui[1]: "load_data"
-  ui[2]: "pio_in2"
+  # Inputs (ui[0] selects config/debug SPI mode; ui[1:2] mux to cfg_sck/cfg_mosi)
+  ui[0]: "cfg_en"
+  ui[1]: "cfg_sck/pio_in1"
+  ui[2]: "cfg_mosi/pio_in2"
   ui[3]: "pio_in3"
   ui[4]: "pio_in4"
   ui[5]: "pio_in5"
   ui[6]: "pio_in6"
   ui[7]: "pio_in7"
 
-  # Outputs (protocol output pins, push-pull, program-defined use)
+  # Outputs (uo[7] muxes to cfg_miso when cfg_en=1; otherwise push-pull protocol outputs)
   uo[0]: "pio_out0"
   uo[1]: "pio_out1"
   uo[2]: "pio_out2"
@@ -40,10 +43,9 @@ pinout:
   uo[4]: "pio_out4"
   uo[5]: "pio_out5"
   uo[6]: "pio_out6"
-  uo[7]: "pio_out7"
+  uo[7]: "cfg_miso/pio_out7"
 
-  # Bidirectional pins (open-drain capable general I/O, program-defined use;
-  # example programs use uio[0]=SCL/SCLK, uio[1]=SDA/MOSI, uio[3]=MISO, uio[4]=CS)
+  # Bidirectional pins (per-pin push-pull or open-drain I/O, owned by any SM)
   uio[0]: "pio_io0"
   uio[1]: "pio_io1"
   uio[2]: "pio_io2"
