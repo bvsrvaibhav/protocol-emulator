@@ -1,130 +1,136 @@
 ## How it works
 
-A tiny 16-bit-instruction core with no fixed program: it reprograms itself over
-`ui_in` instead of hard-wiring a single protocol into the gates. Software
-(`asm.py`) assembles instruction words; the chip just executes them.
+**Protocol Emulator v2** (`tt_um_bvsrvaibhav_protocol_emulator`) is a 4-engine,
+PIO-style programmable protocol emulator built for the **Tiny Tapeout CMOS5L
+8×4** shuttle (March 2027). Rather than hard-wiring UART, SPI, I2C, USB, or
+Ethernet gates, the chip executes 16-bit micro-programs out of a shared
+instruction memory alongside two protocol-agnostic hardware assist units.
 
-Registers: 5-bit `pc`, 8-bit `osr` (shift register), 8-bit `x` (loop counter),
-32 x 16-bit program memory, 8-bit `pins` (drives `uo_out`, push-pull), 8-bit
-`bdir` (drives `uio_oe`, open-drain on `uio`).
+### Architecture
 
-Instruction format: `[15:12] op, [11] lvl, [10:8] pin, [7:0] imm` (jump
-addresses use `imm[4:0]`). 16 opcodes, all used:
+- **4 independent state machines (`SM0..SM3`)** sharing a parameterized
+  `128 × 16-bit` instruction memory (`IMEM_DEPTH = 128`) through a **single
+  round-robin read port and per-SM 1-entry registered `IR` cache** (`ir`,
+  `ir_pc`, `ir_valid`) — cuts 5× `128:1` muxes down to 1×, splits the fetch /
+  decode timing path, hides fetches behind `delay_cnt` and `clkdiv`, and is
+  directly ready for an IHP SRAM macro swap.
+- **Per-SM resources:** 7-bit `pc`, 1-deep call/return stack (`ret_pc`),
+  hardware loop wrapping (`wrap_bot..wrap_top`), 12.4 fractional clock divider,
+  16-bit `osr`/`isr`/`x`/`y`, `4 × 8-bit` TX and RX FIFOs (auto-aligned for
+  MSB-first or LSB-first shifting), configurable delay/sideset (`[12:8]`),
+  per-group open-drain or push-pull output mode, and an 8-bit inter-engine
+  `IRQ` sync bus.
+- **2-flop input synchronizers** on all 16 inputs (`{uio_in[7:0], ui_in[7:0]}`)
+  and a **per-pin ownership crossbar** (`pin_owner_lo/hi`) for race-free
+  multi-engine concurrency.
+- **2 shared Assist Units (`AUX0`, `AUX1`)** dynamically attachable to any SM:
+  1. **Programmable 1–32-bit CRC engine** (arbitrary polynomial, reflected
+     LSB-first or MSB-first, optional `init=1s` and `xor_inv`): covers USB
+     CRC-5/CRC-16, Ethernet CRC-32, SMBus CRC-8, CAN CRC-15, and Modbus.
+  2. **Programmable line coder & bit-stuff/unstuff engine:** NRZ, NRZI (USB
+     toggle-on-0), and IEEE 802.3 Manchester, with configurable `stuff_len`
+     (e.g., 6 ones for USB, 5 for HDLC/CAN) and sticky error reporting
+     (`stuff_err` for bad unstuff bits or Manchester violations).
+  3. **Oversampling edge detector / DPLL & differential `SE0` detector:**
+     configurable `SAMPLES_PER_BIT` (e.g., 32× for 1.5 Mbit/s USB LS at 48 MHz)
+     with auto-cleared `dpll_tick` handshaking.
+- **Single-clock domain:** Zero CDC. Even the host config/debug SPI interface
+  runs synchronously on `clk` through the 2-flop input synchronizers.
 
-| op | mnemonic | effect |
-|----|----------|--------|
-| 0  | NOP      | — |
-| 1  | SET imm      | `uo_out <= imm` |
-| 2  | WAIT n       | stall n+1 cycles |
-| 3  | JMP a        | `pc <= a` |
-| 4  | PUTBIT pin   | `uo_out[pin] <= osr[0]`; `osr >>= 1` |
-| 5  | LOADX imm    | `x <= imm` |
-| 6  | DJNZ a       | `x--; pc <= a` if x != 0 |
-| 7  | LOADO imm    | `osr <= imm` |
-| 8  | WAITP lvl,pin| stall until `ui_in[pin] == lvl` |
-| 9  | GETBIT pin   | `osr <= {ui_in[pin], osr[7:1]}` |
-| 10 | JPIN lvl,pin,a | `pc <= a` if `ui_in[pin] == lvl` |
-| 11 | SETB lvl,pin | `uo_out[pin] <= lvl` |
-| 12 | OUTO         | `uo_out <= osr` |
-| 13 | BUSOE pin,lvl| open-drain drive/shift on `uio[pin]` (see below) |
-| 14 | GETBITB pin  | `osr <= {uio[pin], osr[7:1]}` |
-| 15 | WAITPB lvl,pin | stall until `uio[pin] == lvl` |
+### Source modules (`src/`)
 
-`BUSOE` (op 13) is the one instruction that does two different things
-depending on `lvl`, because I2C needs both a static drive/release (for
-START/STOP and clocking SCL) and a data-dependent shift (for sending a byte)
-on the same open-drain pin, and there were no spare opcodes left to split
-them: `lvl=1` drives `uio_oe[pin] <= imm[0]` (1 = pull the bus low, 0 =
-release it); `lvl=0` shifts a bit out of `osr` instead (`osr[0]=1` releases,
-`osr[0]=0` drives low), consuming `osr` the same way `PUTBIT` does.
+- `src/project.v` — Top module, 2-flop synchronizers, shared `IMEM`, IRQ bus,
+  AUX arbitration, and per-pin ownership crossbar.
+- `src/cfg_spi.v` — 32-bit synchronous SPI config/debug controller.
+- `src/sm_engine.v` — Single PIO-style state machine with TX/RX FIFOs.
+- `src/aux_unit.v` — Programmable CRC-32, line coder/bit-stuffer, and DPLL.
 
-`ui_in` and `uio_in` are each read through a 2-flop synchronizer before any
-instruction sees them.
+### 16-bit Instruction Set
 
-### Loading a program
+Encoding: `[15:13] op | [12:8] delay/sideset (0..2 sideset bits) | [7:0] payload`
 
-Hold `ui_in[0]` (LOAD) high and clock 16-bit words in MSB-first on `ui_in[1]`
-(DATA), one bit per clock, 32 words total. The core is paused (held at
-`pc=0`) the whole time LOAD is high, so it always starts clean at `pc=0`
-once LOAD goes low, regardless of what it was doing before loading started.
+| `op` | Mnemonic | Description |
+|---|---|---|
+| `000` | `JMP cond, target` | Branch on `ALWAYS`, `!X`, `X--`, `!Y`, `Y--`, `X!=Y` (I2C 7-bit addr match!), `PIN`, or `AUX_COND` (`tx_hold`, `rx_valid`, `se0`, `!osr_full`). |
+| `001` | `WAIT pol, src, idx` | Stall until `GPIO`, `PIN`, `IRQ` (optional clear), or `AUX` (`dpll_tick` auto-clears, `se0`, `stuff_pend`, `rx_valid`) matches polarity. |
+| `010` | `IN src, cnt` | Shift `1..16` bits into `ISR` (MSB/LSB) from `PINS`/`X`/`Y`/`NULL`/`ISR`/`OSR`/`AUX_RX`/`AUX_CRC`; optional autopush & auto-CRC. |
+| `011` | `OUT dst, cnt` | Shift `1..16` bits out of `OSR` (MSB/LSB) to `PINS`/`X`/`Y`/`NULL`/`PINDIRS`/`PC`/`AUX_TX`/`AUX_CRC`; optional autopull & auto-CRC. |
+| `100` | `PUSH / PULL` | Explicit RX/TX FIFO transfer (blocking or non-blocking, optional `HI`/`LO` byte select, auto-aligned to active shift end). |
+| `101` | `MOV dst, op, src` | Move/invert/bit-reverse/byte-swap between registers, `PINS`, `PINDIRS`, `CALL` (saves `ret_pc`), `PC`, `STATUS`, or `AUX`. |
+| `110` | `IRQ / RET / AUX` | `IRQ SET/CLR/WAIT`, `RET`, or AUX commands (`CRC_RST`, `LC_RST`, `DPLL_RST`, `TX_NEXT`, `RX_SAMPLE`, `DRIVE`, `COND`, `RDSEL`, `CRC_LO/HI_*`). |
+| `111` | `SET dst, imm5` | Set `PINS`, `PINDIRS`, `X`, `Y`, `X_SL5`/`Y_SL5` (build 16-bit constants without FIFO), or `AUX_SEL`. |
 
-### Pin map used by the example programs
+### Loading a program & host interface
 
-- `uo_out[0]`: UART TX
-- `ui_in[2]`: UART RX
-- `uio[0]`: I2C/SPI SCL / SCLK
-- `uio[1]`: I2C SDA / SPI MOSI
-- `uio[3]`: SPI MISO
-- `uio[4]`: SPI CS
+Assert `ui_in[0]` (`cfg_en = 1`) to pause SM execution and communicate using
+32-bit MSB-first frames on `ui_in[1]` (`cfg_sck`), `ui_in[2]` (`cfg_mosi`), and
+`uo_out[7]` (`cfg_miso`): `[cmd:8][addr:8][wdata:16]` (reads return 16 bits
+during bits `16..31`).
 
-### Example programs (`examples/`, assembled with `asm.py`)
+- `0x01/0x02`: Write/Read `IMEM[addr]` (full readback verification)
+- `0x10/0x11`: Write/Read SM CSR (`addr[7:6]`=SM, `addr[3:0]`=reg)
+- `0x20/0x21`: Push TX FIFO / Pop RX FIFO (`{rx_cnt, rx_byte}`)
+- `0x30/0x31`: Write/Read AUX CSR (`addr[7]`=AUX, `addr[3:0]`=reg)
+- `0x40/0x41`: Global CSRs (`SM_CTRL` run/reset/single-step, `IRQ`, `PIN_OWNER_LO/HI`, live pin reads)
+- `0x50`: Chip ID / version / caps (`0x5045` "PE", `0x0280` v2.0 / 128 words, `0x4248` 4 SM / 2 AUX / FIFO=4 / 8b)
 
-- UART 8N1 transmitter and receiver (`test/test.py`: `TX_PROG`, `RX_PROG`)
-- SPI mode-0 master, full-duplex (`examples/spi_master.py`)
-- I2C master: START, 7-bit address + R/W, ACK, STOP (`examples/i2c_master.py`)
-- I2C slave/target: detects START, clocks in 8 bits, ACKs, exposes the byte
-  on `uo_out` (`examples/i2c_slave.py`). **Known limitation:** the ISA has no
-  compare/branch-on-equal instruction (all 16 opcodes are in use), so this
-  slave can't match its own address -- it ACKs every address. A real
-  multi-device bus needs that; a single-slave demo doesn't. Demonstrates the
-  controller role and the target role running against each other, which the
-  competition FAQ calls out as a plus.
+Drop `cfg_en = 0` to release all 23 other pins (`ui[7:1]`, `uo[7:0]`, `uio[7:0]`)
+to protocol execution. Reference host loader: `tools/host_loader.py`.
 
-Byte order on I2C: the core always shifts LSB-first (`PUTBIT`/`BUSOE`), but
-I2C transmits MSB-first on the wire. `asm.reverse8()` is applied before
-loading a byte to send, and applied again to a byte received via `GETBITB`
-to get its natural value back -- same convention, both directions.
+### Clocking
+
+- **48 MHz nominal** (`CLOCK_PERIOD = 20 ns` in `src/config.json` targets 50 MHz
+  margin): exact 32× oversampling for **Low-Speed USB (1.5 Mbit/s)**, exact
+  **100/400 kHz I2C**, `0.04%` error on **115200 baud UART** (exact 9600), and
+  exact integer **SPI** up to 24 MHz.
+- **40 MHz** option for exact integer **10BASE-T Ethernet (10 Mbit/s)**
+  Manchester timing (4 cycles/bit = 2 cycles/half-bit).
+
+### Example programs (`examples/`) & toolchain (`tools/`)
+
+- `tools/asm.py`: Two-pass `.pio`-style text assembler (labels, `.define`,
+  `.org`, `.sideset`, delays, disassembler).
+- `tools/sim_model.py`: Cycle-accurate Python golden simulator matching RTL.
+- `examples/uart.py`: UART 8N1 TX & RX (multi-baud).
+- `examples/spi.py`: SPI modes 0–3 controller (MSB/LSB) + mode-0 target.
+- `examples/i2c.py`: Open-drain I2C 100/400 kHz master (with clock stretching)
+  + **7-bit address-matching target** (ACK on match, NACK otherwise).
+- `examples/ws2812.py`: WS2812B 800 kHz single-wire RGB LED driver.
+- `examples/usb_ls.py`: Low-Speed USB (1.5 Mbit/s) TX/RX using NRZI, 6-one
+  bit-stuffing/unstuffing, 32× DPLL clock recovery, `SE0` EOP, CRC-5 (`0x06`
+  reflected residual) and CRC-16 (`0xB001` reflected residual).
+- `examples/eth_10base_t.py`: 10BASE-T Ethernet (10 Mbit/s) IEEE 802.3
+  Manchester TX/RX with hardware CRC-32 matching `zlib.crc32`.
 
 ## How to test
 
-`cd test && make` runs the cocotb testbench (`test/test.py`) under Icarus
-Verilog: loads each example program over the LOAD/DATA pins exactly as real
-hardware would, then checks the pin-level protocol output.
-
-- `test_uart_tx_0x55`: loads `TX_PROG`, waits for the UART start bit, samples
-  mid-bit, checks the frame decodes to `0x55` with correct start/stop bits.
-- `test_i2c_master`: loads the I2C program, runs a Python coroutine
-  (`i2c_bus_model`) that emulates a wired-AND bus and ACKs the address byte
-  after the 9th SCL rising edge, checks the master reads ACK back correctly.
-- `test_i2c_slave`: loads the I2C slave program, runs a scripted Python host
-  (`i2c_host_byte`) that drives a real START/address/ACK sequence against it,
-  checks the slave ACKs and reports the correct byte back.
-- `test_uart_rx`: loads `RX_PROG`, drives 4 bytes in on the RX pin, checks
-  each one appears correctly on `uo_out`.
-
-`GATES=yes make` runs the same tests against the post-synthesis gate-level
-netlist.
-
-### Verification notes
-
-Caught and fixed via simulation during development, in case it's useful
-context for review:
-
-- The core originally resumed at whatever `pc` it had drifted to before
-  loading started, instead of `pc=0` — fixed by forcing `pc<=0` for the
-  whole duration LOAD is asserted, not just freezing it.
-- Gate-level simulation starts every flip-flop at `X`, unlike the RTL-only
-  sim (Icarus defaults `reg`s to 0); a transient `X` right after the program
-  load settles could crash a test that blindly `int()`s a signal — fixed by
-  checking `.is_resolvable` first.
-- The I2C testbench's own ACK-timing logic had an off-by-one (the 8th data
-  bit's SCL edge and the dedicated ACK-sampling edge aren't the same edge).
-- The I2C slave was verified first with a from-scratch two-core loopback
-  (the master and slave programs run against each other on a shared
-  simulated wire, no scripted stand-in) before any cocotb test was written,
-  which caught a real RTL-adjacent bug: `WAITPB` for SCL-high succeeded
-  immediately on a stale pre-START level instead of waiting for a genuine
-  clock edge, fixed by syncing to SCL-low first.
-- The cocotb-side scripted host driving the slave sampled the DUT's
-  `uio_oe` once per multi-cycle "settle" window instead of every cycle, so
-  it missed the slave's ACK when it started mid-window. Diagnosed by
-  instrumenting internal signals (`dut.user_project.pc` etc. -- the DUT's
-  top-level cocotb handle is the `tb` wrapper, so the actual core is nested
-  one level in) directly in the test log rather than guessing further.
+1. **Fast Python golden-model suite:** `pytest test/test_model.py`
+   Tests all 6 protocols including concurrent 4-engine UART + I2C, SPI modes
+   0–3, I2C address match/non-match, WS2812B pulse widths, USB LS RX/TX with
+   bit-stuffing + CRC, and 10BASE-T Manchester + CRC-32.
+2. **Cocotb RTL & gate-level suite:** `cd test && make` (and `GATES=yes make`
+   for CMOS5L post-synthesis netlist)
+   Runs `test/test.py` (ID/IMEM readback, UART loopback, SPI modes 0–3, I2C
+   address match/NACK, WS2812B, concurrent UART+I2C, USB LS RX, 10BASE-T TX
+   CRC-32) and `test/test_random.py` (differential cycle-accurate fuzzer
+   comparing RTL against `tools/sim_model.py` across random programs and pin
+   stimulus).
 
 ## External hardware
 
-None required. Standard I2C/SPI pull-ups are assumed external if testing on
-real silicon; the core drives `uio` open-drain for I2C and expects the host
-board to supply pull-ups (or a push-pull level shifter) same as any other
-I2C bus.
+None required for digital simulation or loopback testing. For real-silicon
+demos on the Tiny Tapeout ETR demo board (3.3 V I/O):
+- **I2C:** external pull-up resistors (e.g., 4.7 kΩ to 3.3 V) on `uio[0]`/`uio[1]`.
+- **Low-Speed USB:** 1.5 kΩ pull-up on `D−` to 3.3 V and series resistors on `D+`/`D−` Pmod.
+- **10BASE-T Ethernet:** magnetics/line driver Pmod for differential Manchester output.
+
+## AI tool usage disclosure
+
+Per the competition FAQ, AI coding assistance (Antigravity / Gemini) was used
+during the v2 upgrade to migrate the repository to the Tiny Tapeout CMOS5L
+(`ttihp27a`) template, help design and author the modular Verilog-2005 RTL,
+two-pass assembler, cycle-accurate Python golden model, protocol example
+programs, differential randomized fuzzer, cocotb tests, and documentation.
+All design choices, protocol specs, and test results are verified via automated
+`pytest`, Icarus Verilog + cocotb simulation, differential fuzzing, and Tiny
+Tapeout CMOS5L LibreLane GDS/precheck/gate-level CI runs.

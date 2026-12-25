@@ -23,6 +23,9 @@ jobs:
         shell: bash
         run: pip install -r test/requirements.txt
 
+      - name: Run golden model tests
+        run: python -m pytest -q test/test_model.py
+
       - name: Run tests
         run: |
           cd test
