@@ -77,14 +77,22 @@ during bits `16..31`).
 Drop `cfg_en = 0` to release all 23 other pins (`ui[7:1]`, `uo[7:0]`, `uio[7:0]`)
 to protocol execution. Reference host loader: `tools/host_loader.py`.
 
-### Clocking
+### Clocking & CMOS5L 8×4 Sign-Off Numbers
 
-- **48 MHz nominal** (`CLOCK_PERIOD = 20 ns` in `src/config.json` targets 50 MHz
-  margin): exact 32× oversampling for **Low-Speed USB (1.5 Mbit/s)**, exact
-  **100/400 kHz I2C**, `0.04%` error on **115200 baud UART** (exact 9600), and
-  exact integer **SPI** up to 24 MHz.
-- **40 MHz** option for exact integer **10BASE-T Ethernet (10 Mbit/s)**
-  Manchester timing (4 cycles/bit = 2 cycles/half-bit).
+- **`CLOCK_PERIOD = 25 ns` (40 MHz)** signed-off across all corners on IHP
+  SG13CMOS5L (`ttihp27a`, `SYNTH_STRATEGY = "AREA 2"`, `GRT_ADJUSTMENT = 0.1`,
+  `PL_TARGET_DENSITY_PCT = 54`). Post-RCX `Fmax` measured on run `51541555235`:
+  - `nom_slow_1p08V_125C`: **42.55 MHz**
+  - `nom_typ_1p20V_25C`: **68.12 MHz**
+  - `nom_fast_1p32V_m40C`: **105.66 MHz**
+  - Post-synth area: `516,776 µm²` (`42.8%` of `1,208,173 µm²` core; `52.9%`
+    post-CTS/hold-repair), `0 / 0 / 0` GRT congestion, `0` DRT / TrDRC / Magic
+    DRC / Illegal Overlap / Antenna / Netgen LVS / Hold violations.
+- **40 MHz** gives exact integer **10BASE-T Ethernet (10 Mbit/s)** Manchester
+  timing (`4` cycles/bit = `2` cycles/half-bit). Typical room-temp silicon
+  (`68.12 MHz` typ) comfortably supports **48 MHz** for exact 32× oversampling
+  of **Low-Speed USB (1.5 Mbit/s)**, exact **100/400 kHz I2C**, `0.04%` error on
+  **115200 baud UART** (exact 9600), and exact integer **SPI** up to 24 MHz.
 
 ### Example programs (`examples/`) & toolchain (`tools/`)
 

@@ -5,7 +5,7 @@ project:
   discord:      "vaibhav2648"      # Your discord username, for communication and automatically assigning you a Tapeout role (optional)
   description:  "4-engine programmable protocol emulator with CRC, line coder, DPLL (UART/SPI/I2C/USB/Eth)."      # One line description of what your project does
   language:     "Verilog" # other examples include SystemVerilog, Amaranth, VHDL, etc
-  clock_hz:     48000000       # Clock frequency in Hz (48 MHz nominal; 40 MHz for exact 10BASE-T)
+  clock_hz:     40000000       # 40 MHz signed-off across all corners (42.55 MHz slow, 68.12 MHz typ)
 
   # How many tiles your design occupies? A single tile is about 202x155 uM.
   tiles: "8x4"          # Valid values: 1x1, 1x2, 2x2, 3x2, 4x2, 6x2, 8x2, 3x4, 4x4, 5x4, 6x4 or 8x4
